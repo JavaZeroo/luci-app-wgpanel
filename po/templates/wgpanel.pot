@@ -1,0 +1,119 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8"
+
+msgid "WireGuard Panel"
+msgstr ""
+
+msgid "never"
+msgstr ""
+
+msgid "%ds ago"
+msgstr ""
+
+msgid "%dm ago"
+msgstr ""
+
+msgid "%dh ago"
+msgstr ""
+
+msgid "%dd ago"
+msgstr ""
+
+msgid "Failed to fetch config: %s"
+msgstr ""
+
+msgid "⬇ Download .conf"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Delete device"
+msgstr ""
+
+msgid "Delete \"%s\" (%s)? Its config becomes invalid immediately."
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "Delete"
+msgstr ""
+
+msgid "Regenerate keys"
+msgstr ""
+
+msgid "This peer was added outside the panel, so no private key is stored. A fresh keypair will be issued and a config exported (same IP); the old config becomes invalid immediately. Continue?"
+msgstr ""
+
+msgid "Continue"
+msgstr ""
+
+msgid "Please enter a device name"
+msgstr ""
+
+msgid "Adding…"
+msgstr ""
+
+msgid "Generating keys and applying to the interface"
+msgstr ""
+
+msgid "Add failed: %s"
+msgstr ""
+
+msgid "Delete failed: %s"
+msgstr ""
+
+msgid "Name"
+msgstr ""
+
+msgid "Tunnel IP"
+msgstr ""
+
+msgid "Status"
+msgstr ""
+
+msgid "Last handshake"
+msgstr ""
+
+msgid "Traffic ↓/↑"
+msgstr ""
+
+msgid "Actions"
+msgstr ""
+
+msgid "— (site link, locked)"
+msgstr ""
+
+msgid "Config / QR"
+msgstr ""
+
+msgid "Issue config (re-key)"
+msgstr ""
+
+msgid "● online"
+msgstr ""
+
+msgid "○ offline"
+msgstr ""
+
+msgid "Hub %s:%s · Endpoint %s · Server pubkey %s… · Split-tunnel routes %s"
+msgstr ""
+
+msgid "(not set)"
+msgstr ""
+
+msgid "No public endpoint configured — exported configs will be unusable. Set it with: uci set wgpanel.global.endpoint=\"vpn.example.com:51820\"; uci commit wgpanel"
+msgstr ""
+
+msgid "Device name (e.g. my-phone)"
+msgstr ""
+
+msgid "DNS (optional, blank = client default)"
+msgstr ""
+
+msgid "Full tunnel (0.0.0.0/0)"
+msgstr ""
+
+msgid "➕ Add device"
+msgstr ""

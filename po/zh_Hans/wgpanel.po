@@ -1,0 +1,122 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "WireGuard Panel"
+msgstr "WireGuard 管理"
+
+msgid "never"
+msgstr "从未"
+
+msgid "%ds ago"
+msgstr "%d秒前"
+
+msgid "%dm ago"
+msgstr "%d分钟前"
+
+msgid "%dh ago"
+msgstr "%d小时前"
+
+msgid "%dd ago"
+msgstr "%d天前"
+
+msgid "Failed to fetch config: %s"
+msgstr "获取配置失败：%s"
+
+msgid "⬇ Download .conf"
+msgstr "⬇ 下载 .conf"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Delete device"
+msgstr "删除设备"
+
+msgid "Delete \"%s\" (%s)? Its config becomes invalid immediately."
+msgstr "确定删除 “%s”（%s）？其配置将立即失效。"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Regenerate keys"
+msgstr "重新生成密钥"
+
+msgid "This peer was added outside the panel, so no private key is stored. A fresh keypair will be issued and a config exported (same IP); the old config becomes invalid immediately. Continue?"
+msgstr "该对端是在面板外添加的，没有保存私钥。将为它换一对新密钥并导出配置（同 IP），旧配置立即失效。继续？"
+
+msgid "Continue"
+msgstr "继续"
+
+msgid "Please enter a device name"
+msgstr "请填写设备名"
+
+msgid "Adding…"
+msgstr "添加中…"
+
+msgid "Generating keys and applying to the interface"
+msgstr "正在生成密钥并下发到接口"
+
+msgid "Add failed: %s"
+msgstr "添加失败：%s"
+
+msgid "Delete failed: %s"
+msgstr "删除失败：%s"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Tunnel IP"
+msgstr "隧道IP"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Last handshake"
+msgstr "最近握手"
+
+msgid "Traffic ↓/↑"
+msgstr "流量 ↓/↑"
+
+msgid "Actions"
+msgstr "操作"
+
+msgid "— (site link, locked)"
+msgstr "—（站点互联，勿动）"
+
+msgid "Config / QR"
+msgstr "配置/二维码"
+
+msgid "Issue config (re-key)"
+msgstr "生成配置(换密钥)"
+
+msgid "● online"
+msgstr "● 在线"
+
+msgid "○ offline"
+msgstr "○ 离线"
+
+msgid "Hub %s:%s · Endpoint %s · Server pubkey %s… · Split-tunnel routes %s"
+msgstr "枢纽 %s:%s · 端点 %s · 服务端公钥 %s… · 默认分流可达 %s"
+
+msgid "(not set)"
+msgstr "（未设置）"
+
+msgid "No public endpoint configured — exported configs will be unusable. Set it with: uci set wgpanel.global.endpoint=\"vpn.example.com:51820\"; uci commit wgpanel"
+msgstr "尚未配置公网端点——导出的配置将无法使用。请执行：uci set wgpanel.global.endpoint=\"vpn.example.com:51820\"; uci commit wgpanel"
+
+msgid "Device name (e.g. my-phone)"
+msgstr "设备名（如 my-phone）"
+
+msgid "DNS (optional, blank = client default)"
+msgstr "DNS（可选，留空=用客户端默认）"
+
+msgid "Full tunnel (0.0.0.0/0)"
+msgstr "全局代理(0.0.0.0/0)"
+
+msgid "➕ Add device"
+msgstr "➕ 添加设备"

@@ -1,0 +1,18 @@
+config wgpanel 'global'
+	# WireGuard interface to manage. Blank = auto-detect the first
+	# proto 'wireguard' interface in /etc/config/network.
+	option iface ''
+
+	# Public endpoint written into exported client configs, e.g.
+	# 'vpn.example.com:51820'. REQUIRED before adding peers.
+	option endpoint ''
+
+	# Comma-separated AllowedIPs for split-tunnel clients. Blank =
+	# auto (the WireGuard subnet + the router's LAN subnet).
+	option client_routes ''
+
+	# DNS server suggested to clients. Blank = keep the client's own DNS.
+	option dns ''
+
+	# PersistentKeepalive seconds for exported configs.
+	option keepalive '25'

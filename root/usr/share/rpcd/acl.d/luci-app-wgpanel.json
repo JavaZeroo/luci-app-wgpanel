@@ -1,0 +1,11 @@
+{
+	"luci-app-wgpanel": {
+		"description": "Grant access to the wgpanel management backend",
+		"read": {
+			"ubus": { "wgpanel": [ "status", "get_conf" ] }
+		},
+		"write": {
+			"ubus": { "wgpanel": [ "add_peer", "del_peer", "reissue" ] }
+		}
+	}
+}

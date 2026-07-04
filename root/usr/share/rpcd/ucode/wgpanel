@@ -1,0 +1,501 @@
+// wgpanel — rpcd backend for luci-app-wgpanel.
+//
+// Manages peers of a local WireGuard interface. Changes are applied LIVE
+// via `wg set` (the interface is never restarted, so existing tunnels —
+// including site-to-site links — never drop) and persisted via uci so
+// they survive reboots.
+
+'use strict';
+
+import * as fs from 'fs';
+
+const DATA_DIR   = '/etc/wgpanel';
+const PEERS_FILE = DATA_DIR + '/peers.json';
+
+function shellquote(s) {
+	return `'${replace(s ?? '', "'", "'\\''")}'`;
+}
+
+function run(cmd) {
+	const p = fs.popen(cmd + ' 2>&1');
+	if (!p)
+		return { code: -1, out: '' };
+	const out = trim(p.read('all') ?? '');
+	const code = p.close();
+	return { code, out };
+}
+
+function command(cmd) {
+	return run(cmd).out;
+}
+
+function uci_get(path) {
+	return trim(command(`uci -q get ${shellquote(path)}`));
+}
+
+// ---------------- IPv4 math ----------------
+function ip2int(ip) {
+	const m = match(trim(ip ?? ''), /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$/);
+	if (!m)
+		return null;
+	let v = 0;
+	for (let i = 1; i <= 4; i++) {
+		const o = int(m[i]);
+		if (o > 255)
+			return null;
+		v = v * 256 + o;
+	}
+	return v;
+}
+
+function int2ip(v) {
+	return sprintf('%d.%d.%d.%d',
+		(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255);
+}
+
+function prefix2mask(prefix) {
+	return prefix ? ((1 << prefix) - 1) << (32 - prefix) : 0;
+}
+
+function netmask2prefix(mask) {
+	const v = ip2int(mask);
+	if (v == null)
+		return null;
+	let p = 0;
+	while (p < 32 && ((v >> (31 - p)) & 1))
+		p++;
+	for (let i = p; i < 32; i++)
+		if ((v >> (31 - i)) & 1)
+			return null; // non-contiguous mask
+	return p;
+}
+
+function parse_cidr(s) {
+	const m = match(trim(s ?? ''), /^([0-9.]+)\/([0-9]{1,2})$/);
+	if (!m)
+		return null;
+	const ip = ip2int(m[1]);
+	const prefix = int(m[2]);
+	if (ip == null || prefix > 32)
+		return null;
+	return { ip, prefix, mask: prefix2mask(prefix) };
+}
+
+function network_cidr(c) {
+	return int2ip(c.ip & c.mask) + '/' + c.prefix;
+}
+
+// ---------------- configuration ----------------
+function detect_iface() {
+	const out = command('uci show network');
+	for (let line in split(out, '\n')) {
+		const m = match(line, /^network\.([A-Za-z0-9_-]+)\.proto='wireguard'$/);
+		if (m)
+			return m[1];
+	}
+	return null;
+}
+
+function iface_subnet(iface) {
+	// first IPv4 address of the wg interface, from uci (list "addresses")
+	const raw = uci_get(`network.${iface}.addresses`);
+	for (let tok in split(raw, ' ')) {
+		const c = parse_cidr(tok);
+		if (c)
+			return c;
+	}
+	return null;
+}
+
+function lan_cidr() {
+	const ipaddr = uci_get('network.lan.ipaddr');
+	if (index(ipaddr, '/') >= 0) {
+		const c = parse_cidr(ipaddr);
+		return c ? network_cidr(c) : null;
+	}
+	const prefix = netmask2prefix(uci_get('network.lan.netmask'));
+	const ip = ip2int(ipaddr);
+	if (ip == null || prefix == null)
+		return null;
+	return int2ip((ip & prefix2mask(prefix))) + '/' + prefix;
+}
+
+function get_config() {
+	const iface = uci_get('wgpanel.global.iface') || detect_iface();
+	const subnet = iface ? iface_subnet(iface) : null;
+
+	let routes = uci_get('wgpanel.global.client_routes');
+	if (!length(routes)) {
+		let auto = [];
+		if (subnet)
+			push(auto, network_cidr(subnet));
+		const lan = lan_cidr();
+		if (lan)
+			push(auto, lan);
+		routes = join(',', auto);
+	}
+
+	return {
+		iface,
+		subnet,                                   // parsed CIDR of the server address, or null
+		endpoint: uci_get('wgpanel.global.endpoint'),
+		client_routes: routes,
+		default_dns: uci_get('wgpanel.global.dns'),
+		keepalive: uci_get('wgpanel.global.keepalive') || '25',
+	};
+}
+
+// ---------------- local peer store ----------------
+function load_peers() {
+	const raw = fs.readfile(PEERS_FILE);
+	if (!raw)
+		return [];
+	let v;
+	try { v = json(raw); } catch (e) { v = null; }
+	return type(v) == 'array' ? v : [];
+}
+
+function save_peers(peers) {
+	fs.mkdir(DATA_DIR, 0o700);
+	fs.writefile(PEERS_FILE, sprintf('%.J\n', peers));
+}
+
+function rand_id() {
+	return hexenc(fs.readfile('/dev/urandom', 4));
+}
+
+function sanitize(name) {
+	const s = substr(replace(trim(name ?? ''), /[^A-Za-z0-9_-]/g, '_'), 0, 24);
+	return length(s) ? s : 'device';
+}
+
+// ---------------- wg helpers ----------------
+function wg_keygen() {
+	const priv = command('wg genkey');
+	const pub  = command(`echo ${shellquote(priv)} | wg pubkey`);
+	const psk  = command('wg genpsk');
+	return { priv, pub, psk };
+}
+
+function wg_dump(iface) {
+	const out = command(`wg show ${shellquote(iface)} dump`);
+	const lines = filter(split(out, '\n'), l => length(trim(l)));
+	let server_pub = '', listen_port = '';
+	const peers = {};
+	for (let i = 0; i < length(lines); i++) {
+		const f = split(lines[i], '\t');
+		if (i == 0) {
+			server_pub  = f[1] ?? '';
+			listen_port = f[2] ?? '';
+			continue;
+		}
+		peers[f[0]] = {
+			endpoint:    (f[2] && f[2] != '(none)') ? f[2] : '',
+			allowed_ips: f[3] ?? '',
+			handshake:   int(f[4]) || 0,
+			rx:          int(f[5]) || 0,
+			tx:          int(f[6]) || 0,
+		};
+	}
+	return { server_pub, listen_port, peers };
+}
+
+// A peer routing anything wider than single /32 hosts is a site-to-site /
+// backbone link; the panel refuses to touch those.
+function is_site_link(allowed_ips) {
+	for (let tok in split(allowed_ips ?? '', ',')) {
+		tok = trim(tok);
+		if (!length(tok) || tok == '(none)')
+			continue;
+		if (index(tok, ':') >= 0)
+			continue; // ignore IPv6 entries for this check
+		if (!match(tok, /\/32$/))
+			return true;
+	}
+	return false;
+}
+
+// First /32 address inside the panel subnet, e.g. the peer's tunnel IP.
+function tunnel_ip(allowed_ips, subnet) {
+	for (let m in match(allowed_ips ?? '', /([0-9.]+)\/32/g)) {
+		const ip = ip2int(m[1]);
+		if (ip != null && subnet && (ip & subnet.mask) == (subnet.ip & subnet.mask))
+			return m[1];
+	}
+	return null;
+}
+
+function next_ip(cfg) {
+	const sub = cfg.subnet;
+	if (!sub)
+		return null;
+	const used = {};
+	used['' + sub.ip] = true; // server itself
+	const ai = command(`wg show ${shellquote(cfg.iface)} allowed-ips`);
+	for (let m in match(ai, /([0-9.]+)\/[0-9]+/g)) {
+		const v = ip2int(m[1]);
+		if (v != null)
+			used['' + v] = true;
+	}
+	for (let p in load_peers()) {
+		const v = ip2int(p.address ?? '');
+		if (v != null)
+			used['' + v] = true;
+	}
+	const net = (sub.ip & sub.mask);
+	const bcast = net + (4294967295 - sub.mask);
+	for (let v = net + 1; v < bcast; v++)
+		if (!used['' + v])
+			return int2ip(v);
+	return null;
+}
+
+// ---------------- config rendering ----------------
+function client_config(peer, server_pub, cfg) {
+	const allowed = peer.full_tunnel ? '0.0.0.0/0, ::/0' : cfg.client_routes;
+	let lines = [
+		'[Interface]',
+		`PrivateKey = ${peer.private_key}`,
+		`Address = ${peer.address}/32`,
+	];
+	const dns = peer.dns || cfg.default_dns;
+	if (dns)
+		push(lines, `DNS = ${dns}`);
+	push(lines, '', '[Peer]',
+		`PublicKey = ${server_pub}`,
+		`PresharedKey = ${peer.preshared_key}`,
+		`Endpoint = ${cfg.endpoint}`,
+		`AllowedIPs = ${allowed}`,
+		`PersistentKeepalive = ${cfg.keepalive}`);
+	return join('\n', lines) + '\n';
+}
+
+function qr_datauri(text) {
+	// OpenWrt's qrencode is built without PNG; SVG output scales fine
+	const svg = command(`printf '%s' ${shellquote(text)} | qrencode -t svg -m 2 -o - 2>/dev/null`);
+	return length(svg) ? 'data:image/svg+xml;base64,' + b64enc(svg) : '';
+}
+
+function conf_reply(peer, server_pub, cfg) {
+	const text = client_config(peer, server_pub, cfg);
+	return { name: peer.name, address: peer.address, config: text, qr: qr_datauri(text) };
+}
+
+// ---------------- uci persistence (shell, batched) ----------------
+function uci_persist(cfg, sec, pub, psk, name, ip, create) {
+	let cmd = '';
+	if (create)
+		cmd += `uci set network.${sec}=wireguard_${cfg.iface}; `;
+	cmd += `uci set network.${sec}.public_key=${shellquote(pub)}; ` +
+	       `uci set network.${sec}.preshared_key=${shellquote(psk)}; ` +
+	       `uci set network.${sec}.description=${shellquote(name)}; ` +
+	       `uci set network.${sec}.route_allowed_ips='1'; ` +
+	       `uci -q delete network.${sec}.allowed_ips; ` +
+	       `uci add_list network.${sec}.allowed_ips=${shellquote(ip + '/32')}; ` +
+	       `uci commit network`;
+	return run(cmd);
+}
+
+function find_uci_section(pubkey) {
+	const out = command('uci show network');
+	for (let line in split(out, '\n')) {
+		const m = match(line, /^network\.([A-Za-z0-9_-]+)\.public_key='(.*)'$/);
+		if (m && m[2] == pubkey)
+			return m[1];
+	}
+	return null;
+}
+
+// ---------------- methods ----------------
+const methods = {
+	status: {
+		call: function() {
+			const cfg = get_config();
+			if (!cfg.iface)
+				return { error: 'no WireGuard interface found; set wgpanel.global.iface' };
+			const d = wg_dump(cfg.iface);
+			const store = load_peers();
+			const by_pub = {};
+			for (let p in store)
+				by_pub[p.public_key] = p;
+
+			const now = time();
+			let rows = [];
+			const seen = {};
+
+			for (let pub in d.peers) {
+				const st = d.peers[pub];
+				seen[pub] = true;
+				const local = by_pub[pub];
+				const site = is_site_link(st.allowed_ips);
+				push(rows, {
+					id:         local ? local.id : '',
+					name:       local ? local.name : (split(st.allowed_ips, ',')[0] || substr(pub, 0, 12)),
+					address:    local ? local.address : (tunnel_ip(st.allowed_ips, cfg.subnet) || ''),
+					online:     st.handshake > 0 && (now - st.handshake) < 180,
+					handshake:  st.handshake,
+					rx:         st.rx,
+					tx:         st.tx,
+					manageable: local != null && !site,
+					site_link:  site,
+					pubkey:     pub,
+				});
+			}
+			for (let p in store) {
+				if (seen[p.public_key])
+					continue;
+				push(rows, {
+					id: p.id, name: p.name, address: p.address,
+					online: false, handshake: 0, rx: 0, tx: 0,
+					manageable: true, site_link: false, pubkey: p.public_key,
+				});
+			}
+
+			return {
+				iface: cfg.iface,
+				subnet: cfg.subnet ? network_cidr(cfg.subnet) : '',
+				server_ip: cfg.subnet ? int2ip(cfg.subnet.ip) : '',
+				endpoint: cfg.endpoint,
+				client_routes: cfg.client_routes,
+				default_dns: cfg.default_dns,
+				server_pub: d.server_pub, listen_port: d.listen_port,
+				time: now, peers: rows,
+			};
+		}
+	},
+
+	add_peer: {
+		args: { name: 'name', dns: 'dns', full_tunnel: false },
+		call: function(request) {
+			const cfg = get_config();
+			if (!cfg.iface)
+				return { error: 'no WireGuard interface found; set wgpanel.global.iface' };
+			if (!length(cfg.endpoint))
+				return { error: 'endpoint not configured; set wgpanel.global.endpoint' };
+			const name = sanitize(request.args.name);
+			const k = wg_keygen();
+			if (!length(k.priv) || !length(k.pub) || !length(k.psk))
+				return { error: 'key generation failed' };
+			const ip = next_ip(cfg);
+			if (!ip)
+				return { error: 'address pool exhausted' };
+			const pid = rand_id();
+			const sec = 'wgpeer_panel_' + pid;
+
+			// 1) live apply — no interface restart
+			const r = run(`printf '%s\\n' ${shellquote(k.psk)} | wg set ${shellquote(cfg.iface)} peer ${shellquote(k.pub)} preshared-key /dev/stdin allowed-ips ${ip}/32`);
+			if (r.code != 0)
+				return { error: 'wg set failed: ' + r.out };
+
+			// 2) persist via uci
+			const u = uci_persist(cfg, sec, k.pub, k.psk, name, ip, true);
+			if (u.code != 0) {
+				run(`wg set ${shellquote(cfg.iface)} peer ${shellquote(k.pub)} remove`);
+				return { error: 'uci persist failed: ' + u.out };
+			}
+
+			const peer = {
+				id: pid, name, address: ip,
+				private_key: k.priv, public_key: k.pub, preshared_key: k.psk,
+				uci_section: sec,
+				dns: trim(request.args.dns ?? ''),
+				full_tunnel: request.args.full_tunnel == true,
+				created: time(),
+			};
+			const peers = load_peers();
+			push(peers, peer);
+			save_peers(peers);
+
+			return conf_reply(peer, wg_dump(cfg.iface).server_pub, cfg);
+		}
+	},
+
+	get_conf: {
+		args: { id: 'id' },
+		call: function(request) {
+			const cfg = get_config();
+			const peer = filter(load_peers(), p => p.id == request.args.id)[0];
+			if (!peer)
+				return { error: 'peer not found' };
+			return conf_reply(peer, wg_dump(cfg.iface).server_pub, cfg);
+		}
+	},
+
+	del_peer: {
+		args: { id: 'id' },
+		call: function(request) {
+			const cfg = get_config();
+			const peers = load_peers();
+			const peer = filter(peers, p => p.id == request.args.id)[0];
+			if (!peer)
+				return { error: 'peer not found' };
+
+			const live = wg_dump(cfg.iface).peers[peer.public_key];
+			if (live && is_site_link(live.allowed_ips))
+				return { error: 'refusing to delete a site-to-site peer' };
+
+			run(`wg set ${shellquote(cfg.iface)} peer ${shellquote(peer.public_key)} remove`);
+			if (peer.uci_section)
+				run(`uci -q delete network.${peer.uci_section}; uci commit network`);
+			save_peers(filter(peers, p => p.id != request.args.id));
+			return { ok: true };
+		}
+	},
+
+	// Re-key a peer that exists on the interface but has no stored private
+	// key (added outside the panel). Same IP/name, fresh keypair.
+	reissue: {
+		args: { pubkey: 'pubkey' },
+		call: function(request) {
+			const cfg = get_config();
+			if (!length(cfg.endpoint))
+				return { error: 'endpoint not configured; set wgpanel.global.endpoint' };
+			const pubkey = request.args.pubkey;
+			const live = wg_dump(cfg.iface).peers[pubkey];
+			if (!live)
+				return { error: 'peer not found on interface' };
+			if (is_site_link(live.allowed_ips))
+				return { error: 'refusing to touch a site-to-site peer' };
+
+			const ip = tunnel_ip(live.allowed_ips, cfg.subnet);
+			if (!ip)
+				return { error: 'peer has no /32 address inside ' + (cfg.subnet ? network_cidr(cfg.subnet) : 'the panel subnet') };
+
+			let sec = find_uci_section(pubkey);
+			const name = sanitize(sec ? command(`uci -q get network.${sec}.description`) : 'device');
+
+			const k = wg_keygen();
+			if (!length(k.priv) || !length(k.pub) || !length(k.psk))
+				return { error: 'key generation failed' };
+
+			// live swap — no interface restart
+			run(`wg set ${shellquote(cfg.iface)} peer ${shellquote(pubkey)} remove`);
+			const r = run(`printf '%s\\n' ${shellquote(k.psk)} | wg set ${shellquote(cfg.iface)} peer ${shellquote(k.pub)} preshared-key /dev/stdin allowed-ips ${ip}/32`);
+			if (r.code != 0)
+				return { error: 'wg set failed: ' + r.out };
+
+			const create = !sec;
+			if (!sec)
+				sec = 'wgpeer_panel_' + rand_id();
+			const u = uci_persist(cfg, sec, k.pub, k.psk, name, ip, create);
+			if (u.code != 0)
+				return { error: 'uci persist failed: ' + u.out };
+
+			const pid = index(sec, 'wgpeer_panel_') == 0 ? substr(sec, 13) : rand_id();
+			const peer = {
+				id: pid, name, address: ip,
+				private_key: k.priv, public_key: k.pub, preshared_key: k.psk,
+				uci_section: sec, dns: '', full_tunnel: false,
+				created: time(),
+			};
+			let peers = filter(load_peers(),
+				p => p.public_key != pubkey && p.address != ip);
+			push(peers, peer);
+			save_peers(peers);
+
+			return conf_reply(peer, wg_dump(cfg.iface).server_pub, cfg);
+		}
+	},
+};
+
+return { wgpanel: methods };
